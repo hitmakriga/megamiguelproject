@@ -49,6 +49,7 @@ dialog{border:0;border-radius:12px;padding:22px;width:min(360px,92vw);box-shadow
   <h1>Ūdenszīmju Studija</h1>
   <span id="badge"></span>
   <button id="openLic">Aktivizēt licenci</button>
+  <button id="logout" hidden>Iziet no konta</button>
 </header>
 <main>
 <section>
@@ -101,7 +102,6 @@ const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzdINIZ_4xKV-8Z
 // Bezmaksas versijas ierobežojumi.
 // UZMANĪBU: aizsardzība ir tikai simboliska - lietotājs var mainīt šo kodu pārlūkā.
 const FREE_MODE = { atteli: 5, standarti: 1 };
-const CACHE_MS = 7 * 24 * 60 * 60 * 1000;
 const DEMO = APPS_SCRIPT_URL.startsWith('IELIEC');
 
 const $ = id => document.getElementById(id);
@@ -122,7 +122,9 @@ let presets = load('uz_presets', []);
 if (!Array.isArray(presets) || !presets.length) presets = [{ ...DEFAULT, id: uid() }];
 let cur, logoImg = null, files = [], selected = null, bitmap = null, busy = false;
 
-const isPro = () => (load('uz_license', {}).until || 0) > Date.now();
+// Pro statusu glabā tikai atmiņā: katrā ielādē to apstiprina serveris
+let pro = false, expiresAt = null, checking = false;
+const isPro = () => pro && (!expiresAt || expiresAt > Date.now());
 
 /* ---------- Standarti ---------- */
 [['size', 'Izmērs (% no platuma)', 1, 100], ['opacity', 'Necaurredzamība (%): 100 = pilnībā redzama', 0, 100],
@@ -159,7 +161,9 @@ function showForm() {
 }
 function refresh() {
   const pro = isPro();
-  $('badge').textContent = !pro ? 'Bezmaksas versija' : 'Pro versija aktīva' + (load('uz_license', {}).expires ? ' līdz ' + new Date(load('uz_license', {}).expires).toLocaleDateString('lv-LV') : '');
+  $('logout').hidden = !pro;
+  $('openLic').hidden = pro || checking;
+  $('badge').textContent = checking ? 'Pārbauda licenci...' : !pro ? 'Bezmaksas versija' : 'Pro versija aktīva' + (expiresAt ? ' līdz ' + new Date(expiresAt).toLocaleDateString('lv-LV') : '');
   $('badge').className = pro ? 'pro' : '';
   $('limit').textContent = pro ? 'Pro: attēlu un standartu skaits nav ierobežots.' : `Bezmaksas versijā: līdz ${FREE_MODE.atteli} attēliem reizē un ${FREE_MODE.standarti} standarts.`;
   $('sel').replaceChildren(...presets.map((p, i) => {
@@ -294,6 +298,7 @@ function showList() {
 }
 function add(list) {
   if (busy) return;
+  if (checking) return toast('Uzgaidi, notiek licences pārbaude.');
   let ok = [...list].filter(f => ['image/jpeg', 'image/png', 'image/webp'].includes(f.type));
   if (ok.length < list.length) toast('Dažus failus izlaidu: atbalstīti tikai JPG, PNG un WebP.');
   if (!isPro() && files.length + ok.length > FREE_MODE.atteli) {
@@ -388,25 +393,44 @@ async function askServer(body) {
   });
   return r.json();
 }
-// Kešs der 7 dienas, bet ne ilgāk par licences termiņu
+// Pārlūkā saglabā tikai atslēgu, nevis Pro statusu
 function saveLicense(key, expires) {
-  return store('uz_license', { key, expires, until: Math.min(Date.now() + CACHE_MS, expires || Infinity) });
+  if (!store('uz_license', { key })) return false;
+  pro = true; expiresAt = expires || null;
+  return true;
 }
-// Atverot lapu, pārbauda, vai licence serverī joprojām ir derīga
+// Verifikācija katrā lapas ielādē
 async function recheck() {
   const { key } = load('uz_license', {});
   if (DEMO || !key) return;
+  checking = true; refresh();
   try {
     const res = await askServer({ check: true, license_key: key, device_id: load('uz_device', '') });
     if (res.ok === true) saveLicense(key, res.expires);
-    else if (!res.retry) {
-      localStorage.removeItem('uz_license');
+    else {
+      if (!res.retry) localStorage.removeItem('uz_license');
       toast(res.message);
-      await pick(presets[0]);
     }
-    refresh();
-  } catch { /* nav savienojuma: paliek kešotais statuss */ }
+  } catch { toast('Licenci neizdevās pārbaudīt. Pārlādē lapu, kad būs savienojums.'); }
+  checking = false;
+  if (!isPro()) await pick(presets[0]);
+  refresh();
 }
+$('logout').onclick = async () => {
+  $('logout').disabled = true;
+  try {
+    if (!DEMO) {
+      const res = await askServer({ logout: true, license_key: load('uz_license', {}).key, device_id: load('uz_device', '') });
+      if (res.retry) throw new Error();
+    }
+    localStorage.removeItem('uz_license');
+    pro = false; expiresAt = null;
+    files = files.slice(0, FREE_MODE.atteli);
+    await select(files[0] || null);
+    await pick(presets[0]); refresh(); toast('Tu izgāji no konta.');
+  } catch { toast('Neizdevās iziet: nav savienojuma ar serveri.'); }
+  $('logout').disabled = false;
+};
 
 pick(presets[0]).then(refresh).then(recheck);
 document.fonts?.ready.then(draw);
