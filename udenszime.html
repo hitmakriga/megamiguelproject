@@ -159,7 +159,7 @@ function showForm() {
 }
 function refresh() {
   const pro = isPro();
-  $('badge').textContent = pro ? 'Pro versija aktīva' : 'Bezmaksas versija';
+  $('badge').textContent = !pro ? 'Bezmaksas versija' : 'Pro versija aktīva' + (load('uz_license', {}).expires ? ' līdz ' + new Date(load('uz_license', {}).expires).toLocaleDateString('lv-LV') : '');
   $('badge').className = pro ? 'pro' : '';
   $('limit').textContent = pro ? 'Pro: attēlu un standartu skaits nav ierobežots.' : `Bezmaksas versijā: līdz ${FREE_MODE.atteli} attēliem reizē un ${FREE_MODE.standarti} standarts.`;
   $('sel').replaceChildren(...presets.map((p, i) => {
@@ -369,16 +369,11 @@ $('licForm').onsubmit = async e => {
     if (DEMO) {
       res = { ok: license_key === 'DEMO-PRO-2026' && password === 'test123', message: 'Nepareiza testa atslēga vai parole.' };
     } else {
-      // text/plain neizraisa CORS priekšpieprasījumu, ko Apps Script neatbalsta
-      const r = await fetch(APPS_SCRIPT_URL, {
-        method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ license_key, password, device_id })
-      });
-      res = await r.json();
+      res = await askServer({ license_key, password, device_id });
     }
     if (res.ok !== true) throw new Error(res.message || 'Licence netika apstiprināta.');
-    if (store('uz_license', { until: Date.now() + CACHE_MS })) {
-      $('dlg').close(); $('licForm').reset(); refresh(); toast('Pro versija aktivizēta uz 7 dienām.');
+    if (saveLicense(license_key, res.expires)) {
+      $('dlg').close(); $('licForm').reset(); refresh(); toast('Pro versija aktivizēta.');
     }
   } catch (err) {
     $('licMsg').textContent = err instanceof TypeError || err instanceof SyntaxError ? 'Neizdevās sazināties ar licenču serveri.' : err.message;
@@ -386,7 +381,34 @@ $('licForm').onsubmit = async e => {
   $('activate').disabled = false;
 };
 
-pick(presets[0]).then(refresh);
+async function askServer(body) {
+  // text/plain neizraisa CORS priekšpieprasījumu, ko Apps Script neatbalsta
+  const r = await fetch(APPS_SCRIPT_URL, {
+    method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body)
+  });
+  return r.json();
+}
+// Kešs der 7 dienas, bet ne ilgāk par licences termiņu
+function saveLicense(key, expires) {
+  return store('uz_license', { key, expires, until: Math.min(Date.now() + CACHE_MS, expires || Infinity) });
+}
+// Atverot lapu, pārbauda, vai licence serverī joprojām ir derīga
+async function recheck() {
+  const { key } = load('uz_license', {});
+  if (DEMO || !key) return;
+  try {
+    const res = await askServer({ check: true, license_key: key, device_id: load('uz_device', '') });
+    if (res.ok === true) saveLicense(key, res.expires);
+    else if (!res.retry) {
+      localStorage.removeItem('uz_license');
+      toast(res.message);
+      await pick(presets[0]);
+    }
+    refresh();
+  } catch { /* nav savienojuma: paliek kešotais statuss */ }
+}
+
+pick(presets[0]).then(refresh).then(recheck);
 document.fonts?.ready.then(draw);
 </script>
 </body>
