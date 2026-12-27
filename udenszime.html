@@ -48,6 +48,7 @@ dialog{border:0;border-radius:12px;padding:22px;width:min(360px,92vw);box-shadow
 <header>
   <h1>Ūdenszīmju Studija</h1>
   <span id="badge"></span>
+  <span id="expiry" class="m" hidden></span>
   <button id="openLic">Aktivizēt licenci</button>
   <button id="logout" hidden>Iziet no konta</button>
 </header>
@@ -163,7 +164,14 @@ function refresh() {
   const pro = isPro();
   $('logout').hidden = !pro;
   $('openLic').hidden = pro || checking;
-  $('badge').textContent = checking ? 'Pārbauda licenci...' : !pro ? 'Bezmaksas versija' : 'Pro versija aktīva' + (expiresAt ? ' līdz ' + new Date(expiresAt).toLocaleDateString('lv-LV') : '');
+  $('badge').textContent = checking ? 'Pārbauda licenci...' : pro ? 'Pro versija aktīva' : 'Bezmaksas versija';
+  // Termiņš augšējā joslā
+  $('expiry').hidden = !pro;
+  if (pro) {
+    const dienas = Math.ceil((expiresAt - Date.now()) / 86400000);
+    $('expiry').textContent = !expiresAt ? 'Licence bez termiņa'
+      : `Licence derīga līdz ${new Date(expiresAt).toLocaleDateString('lv-LV')} (atlikušās dienas: ${dienas})`;
+  }
   $('badge').className = pro ? 'pro' : '';
   $('limit').textContent = pro ? 'Pro: attēlu un standartu skaits nav ierobežots.' : `Bezmaksas versijā: līdz ${FREE_MODE.atteli} attēliem reizē un ${FREE_MODE.standarti} standarts.`;
   $('sel').replaceChildren(...presets.map((p, i) => {
