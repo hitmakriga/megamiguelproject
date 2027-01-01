@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="lv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Menedžera panelis</title>
+<style>
+body{margin:0;font:15px system-ui,sans-serif;background:#eef2f5;color:#14283c}
+main{max-width:960px;margin:auto;padding:16px}
+section{background:#fff;border:1px solid #d5dee6;border-radius:10px;padding:16px;margin-bottom:16px}
+h1{font-size:24px}h2{font-size:17px;margin:0 0 12px}
+.f{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+label{display:grid;gap:4px;font-size:13px}
+input,select,button{font:inherit;padding:8px 10px;border:1px solid #b7c5d1;border-radius:6px;background:#fff;color:inherit}
+button{cursor:pointer}button.g{background:#0b5c8c;border-color:#0b5c8c;color:#fff}button.d{color:#b3261e}
+.w{overflow-x:auto}table{width:100%;border-collapse:collapse;margin-top:8px}
+th,td{text-align:left;padding:8px;border-bottom:1px solid #e3e9ee;white-space:nowrap}
+#msg{position:fixed;right:16px;bottom:16px;padding:12px 16px;border-radius:8px;color:#fff;display:none}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Darba laika uzskaite</h1>
+<section id="login">
+  <form class="f" id="lf"><label>Menedžera PIN<input type="password" id="pin" required></label><button class="g">Ieiet</button></form>
+</section>
+<div id="app" hidden>
+<section>
+  <h2 id="title">Jauna kartiņa</h2>
+  <form class="f" id="form">
+    <label id="ieksBox" hidden>Iekšējais ID<input id="ieks"></label>
+    <label>Vārds<input id="vards" required></label>
+    <label>Statuss<select id="stat"><option>Aktīvs</option><option>Pauzēts</option></select></label>
+    <button class="g" id="save">Pievienot</button>
+    <button type="button" id="cancel" hidden>Atcelt</button>
+  </form>
+</section>
+<section><h2>Darbinieki</h2><div class="w"><table id="emp"></table></div></section>
+<section>
+  <h2>Atskaite</h2>
+  <form class="f" id="rf">
+    <label>No<input type="date" id="no"></label>
+    <label>Līdz<input type="date" id="lidz"></label>
+    <label>Vārds vai ID<input id="q"></label>
+    <label>Skats<select id="view"><option value="k">Kopsavilkums pa dienām</option><option value="r">Visas atzīmes</option></select></label>
+    <button class="g">Rādīt</button><button type="button" id="csv">Lejupielādēt CSV</button>
+  </form>
+  <div class="w"><table id="rep"></table></div>
+</section>
+</div>
+</main>
+<div id="msg" role="status"></div>
+<script>
+// Aizpildiet tikai tad, ja lapa tiek mitināta ārpus Apps Script (…/exec adrese)
+const API_URL = '';
+const $ = id => document.getElementById(id);
+let pin = '', edit = null, scanning = null, report = null, timer;
+
+function call(action, data) {
+  if (window.google && google.script) {
+    return new Promise((ok, no) => google.script.run.withSuccessHandler(ok).withFailureHandler(no).api(action, data, pin));
+  }
+  return fetch(API_URL, { method: 'POST', body: JSON.stringify({ action, data, pin }) }).then(r => r.json());
+}
+function say(text, good) {
+  const m = $('msg');
+  m.textContent = text; m.style.background = good ? '#1b7a43' : '#b3261e'; m.style.display = 'block';
+  clearTimeout(timer); timer = setTimeout(() => m.style.display = 'none', 3500);
+}
+async function run(action, data) {
+  try {
+    const r = await call(action, data);
+    if (!r.ok) say(r.zinojums, false); else if (r.zinojums) say(r.zinojums, true);
+    return r;
+  } catch (e) { say('Neizdevās sazināties ar serveri', false); return { ok: false }; }
+}
+function table(el, head, rows, actions) {
+  el.textContent = '';
+  const add = (cells, tag) => {
+    const tr = el.insertRow();
+    cells.forEach(c => { const td = document.createElement(tag); td.textContent = c; tr.appendChild(td); });
+    return tr;
+  };
+  add(actions ? head.concat('Darbības') : head, 'th');
+  rows.forEach(r => { const tr = add(r, 'td'); if (actions) actions(tr.insertCell(), r); });
+  if (!rows.length) el.insertRow().insertCell().textContent = 'Nav ierakstu';
+}
+function button(cell, text, fn, cls) {
+  const b = document.createElement('button');
+  b.textContent = text; b.className = cls || ''; b.onclick = fn; cell.append(b, ' ');
+}
+async function load() {
+  const r = await run('saraksts');
+  if (!r.ok) return false;
+  table($('emp'), ['NFC ID', 'Iekšējais ID', 'Vārds', 'Statuss'], r.rindas, (c, row) => {
+    const [nfc, ieks, vards, stat] = row;
+    button(c, stat === 'Aktīvs' ? 'Pauzēt' : 'Aktivēt', async () => { await run('statuss', { nfc }); load(); });
+    button(c, 'Rediģēt', () => {
+      reset(); edit = nfc;
+      $('ieks').value = ieks; $('vards').value = vards; $('stat').value = stat;
+      $('ieksBox').hidden = $('cancel').hidden = false; $('ieks').required = true;
+      $('save').textContent = 'Saglabāt'; $('title').textContent = 'Rediģēt ierakstu';
+      $('form').scrollIntoView();
+    });
+    button(c, 'Dzēst', async () => {
+      if (!confirm('Vai tiešām dzēst ' + vards + ' kartiņu?')) return;
+      await run('dzest', { nfc }); reset(); load();
+    }, 'd');
+  });
+  return true;
+}
+function reset() {
+  if (scanning) scanning.abort();
+  scanning = null; edit = null; $('form').reset();
+  $('ieksBox').hidden = $('cancel').hidden = true; $('ieks').required = false;
+  $('save').disabled = false; $('save').textContent = 'Pievienot'; $('title').textContent = 'Jauna kartiņa';
+}
+$('lf').onsubmit = async e => {
+  e.preventDefault(); pin = $('pin').value;
+  if (await load()) { $('login').hidden = true; $('app').hidden = false; }
+};
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const data = { vards: $('vards').value.trim(), statuss: $('stat').value };
+  if (!data.vards) return say('Ievadiet vārdu', false);
+  if (edit) {
+    const r = await run('rediget', { ...data, nfc: edit, ieksejais: $('ieks').value });
+    if (r.ok) { reset(); load(); }
+    return;
+  }
+  if (!('NDEFReader' in window)) return say('Skenēšanai atveriet šo lapu Android telefonā ar Chrome', false);
+  const ac = scanning = new AbortController();
+  $('save').disabled = true; $('cancel').hidden = false;
+  $('title').textContent = 'Noskenējiet pieejas atslēgu';
+  try {
+    const nd = new NDEFReader();
+    nd.onreading = async ev => {
+      if (ac.signal.aborted) return;
+      ac.abort(); $('cancel').hidden = true;
+      if (!ev.serialNumber) { reset(); return say('Šai atslēgai nav nolasāma ID', false); }
+      const r = await run('pievienot', { ...data, nfc: ev.serialNumber });
+      if (r.ok) { reset(); load(); }
+      else { $('save').disabled = false; $('title').textContent = 'Jauna kartiņa'; }
+    };
+    nd.onreadingerror = () => say('Neizdevās nolasīt. Pielieciet vēlreiz.', false);
+    await nd.scan({ signal: ac.signal });
+  } catch (err) {
+    reset(); say('Neizdevās ieslēgt NFC. Pārbaudiet atļauju un vai NFC ir ieslēgts.', false);
+  }
+};
+$('cancel').onclick = reset;
+
+const HEAD = {
+  k: ['Datums', 'Vārds', 'Iekšējais ID', 'Pirmā', 'Pēdējā', 'Nostrādāts', 'Atzīmes'],
+  r: ['Vārds', 'NFC ID', 'Iekšējais ID', 'Datums', 'Laiks']
+};
+const rows = () => $('view').value === 'k' ? report.kopsavilkums : report.rindas;
+const show = () => report && table($('rep'), HEAD[$('view').value], rows());
+$('view').onchange = show;
+$('rf').onsubmit = async e => {
+  e.preventDefault();
+  const r = await run('atskaite', { no: $('no').value, lidz: $('lidz').value, teksts: $('q').value });
+  if (r.ok) { report = r; show(); }
+};
+$('csv').onclick = () => {
+  if (!report) return say('Vispirms nospiediet "Rādīt"', false);
+  const esc = v => '"' + String(v).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""') + '"';
+  const text = [HEAD[$('view').value]].concat(rows()).map(r => r.map(esc).join(';')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + text], { type: 'text/csv' }));
+  a.download = 'atskaite.csv'; document.body.appendChild(a); a.click(); a.remove();
+};
+</script>
+</body>
+</html>
