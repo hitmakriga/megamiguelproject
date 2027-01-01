@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="lv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Darba laika pulkstenis</title>
+<style>
+html,body{height:100%;margin:0}
+body{background:#07233b;color:#fff;font-family:system-ui,sans-serif;display:grid;place-content:center;text-align:center;overflow:hidden}
+#time{font-size:clamp(56px,17vw,240px);font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
+#date{font-size:clamp(18px,3.5vw,40px);margin-top:12px;color:#b8d4ea}
+#hint{margin-top:40px;font-size:20px;color:#ffd166}
+#nfcBtn{margin-top:24px;font-size:22px;padding:14px 24px;cursor:pointer}
+button{background:transparent;color:#b8d4ea;border:1px solid #38607f;border-radius:6px;padding:8px}
+#toast{position:fixed;left:50%;bottom:24px;width:min(560px,calc(100% - 64px));padding:18px;border-radius:12px;background:#fff;color:#07233b;font-size:24px;border-left:14px solid;transform:translate(-50%,200%);opacity:0;transition:.3s}
+#toast.on{transform:translate(-50%,0);opacity:1}
+#toast.ok{border-color:#16a34a}#toast.warn{border-color:#f59e0b}#toast.err{border-color:#dc2626}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="time">00:00:00</div>
+<div id="date"></div>
+<div id="hint">Ieslēdziet NFC</div>
+<div><button id="nfcBtn">Ieslēgt NFC</button></div>
+<div id="toast" role="status" aria-live="assertive"></div>
+<script>
+// Aizpildiet tikai tad, ja lapa tiek mitināta ārpus Apps Script (…/exec adrese)
+const API_URL = '';
+const $ = id => document.getElementById(id);
+let timer, last = '', lastAt = 0;
+
+function tick() {
+  const d = new Date(), z = { timeZone: 'Europe/Riga' };
+  $('time').textContent = d.toLocaleTimeString('lv-LV', { ...z, hour12: false });
+  $('date').textContent = d.toLocaleDateString('lv-LV', { ...z, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+}
+tick(); setInterval(tick, 1000);
+
+function toast(text, type) {
+  const t = $('toast');
+  t.textContent = text; t.className = 'on ' + type;
+  clearTimeout(timer); timer = setTimeout(() => t.classList.remove('on'), 2000);
+}
+function call(data) {
+  if (window.google && google.script) {
+    return new Promise((ok, no) => google.script.run.withSuccessHandler(ok).withFailureHandler(no).api('skenet', data));
+  }
+  return fetch(API_URL, { method: 'POST', body: JSON.stringify({ action: 'skenet', data }) }).then(r => r.json());
+}
+async function scan(raw) {
+  const nfc = String(raw).toUpperCase().replace(/[^0-9A-Z]/g, '');
+  if (!nfc || (nfc === last && Date.now() - lastAt < 2000)) return;
+  last = nfc; lastAt = Date.now();
+  $('hint').textContent = 'Pārbauda…';
+  try {
+    const r = await call({ nfc });
+    toast(r.zinojums, r.ok ? 'ok' : r.pauzets ? 'warn' : 'err');
+  } catch (e) {
+    last = ''; toast('Nav savienojuma. Mēģiniet vēlreiz.', 'err');
+  }
+  $('hint').textContent = 'Pielieciet kartiņu';
+}
+
+let wake;
+async function awake() {
+  try { wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && wake) awake(); });
+
+async function startNfc() {
+  if (!('NDEFReader' in window)) {
+    $('nfcBtn').hidden = true;
+    $('hint').textContent = 'Šis pārlūks neatbalsta NFC. Atveriet Chrome Android ierīcē.';
+    return;
+  }
+  $('nfcBtn').disabled = true;
+  try {
+    const nd = new NDEFReader();
+    nd.onreading = e => scan(e.serialNumber);
+    nd.onreadingerror = () => toast('Neizdevās nolasīt. Pielieciet vēlreiz.', 'warn');
+    await nd.scan();
+    $('nfcBtn').hidden = true;
+    $('hint').textContent = 'Pielieciet kartiņu';
+    awake();
+  } catch (e) {
+    $('nfcBtn').disabled = false;
+    toast('NFC neizdevās ieslēgt. Pārbaudiet atļauju un ierīces NFC.', 'err');
+  }
+}
+$('nfcBtn').onclick = startNfc;
+if (!('NDEFReader' in window)) startNfc();
+else navigator.permissions?.query({ name: 'nfc' }).then(p => { if (p.state === 'granted') startNfc(); }).catch(() => {});
+</script>
+</body>
+</html>
